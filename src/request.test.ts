@@ -8,7 +8,7 @@ test('sends the pinned model, state and questions through OpenRouter', async () 
 	const ask = jev('sk-or-test-key', async (url, init) => {
 		sent.push({ url, body: JSON.parse(String(init?.body)), authorized: new Headers(init?.headers).get('authorization') === 'Bearer sk-or-test-key' });
 
-		return Response.json({ model: 'typesafe/jev-1.13', answers: { kept: { type: 'noul', noul: 0.9 } }, usage: { input_tokens: 10, output_tokens: 1, cost: 0.00042 } });
+		return Response.json({ model: 'typesafe/jev-1.14', answers: { kept: { type: 'noul', noul: 0.9 } }, usage: { input_tokens: 10, output_tokens: 1, cost: 0.00042 } });
 	});
 
 	const result = await ask({ source: 'x' }, { kept: noul('Is it kept?') });
@@ -30,7 +30,7 @@ test('sends a TypeSafe key straight to TypeSafe', async () => {
 	const ask = jev('direct-key', async (url, init) => {
 		urls.push(`${url} ${new Headers(init?.headers).get('authorization')}`);
 
-		return Response.json({ model: 'jev-1.13', answers: { kept: { type: 'noul', noul: 0.1 } }, usage: { input_tokens: 1, output_tokens: 1 } });
+		return Response.json({ model: 'jev-1.14', answers: { kept: { type: 'noul', noul: 0.1 } }, usage: { input_tokens: 1, output_tokens: 1 } });
 	});
 
 	await ask({ source: 'x' }, { kept: noul('Is it kept?') });
