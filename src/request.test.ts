@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { noul } from '@typesafe-ai/sdk';
-import { costOf, jev, model, providerOf } from './request.ts';
+import { costOf, jev, providerOf } from './request.ts';
 
 test('sends the pinned model, state and questions through OpenRouter', async () => {
 	const sent: { url: string; body: unknown; authorized: boolean }[] = [];
@@ -15,7 +15,7 @@ test('sends the pinned model, state and questions through OpenRouter', async () 
 
 	assert.equal(sent.length, 1);
 	assert.equal(sent[0]?.url, 'https://openrouter.ai/api/v1/systemone');
-	assert.deepEqual(sent[0]?.body, { model, state: { source: 'x' }, questions: { kept: { type: 'noul', instructions: 'Is it kept?' } } });
+	assert.deepEqual(sent[0]?.body, { model: 'jev-1.14', state: { source: 'x' }, questions: { kept: { type: 'noul', instructions: 'Is it kept?' } } });
 	assert.equal(sent[0]?.authorized, true);
 	assert.equal(result.answers.kept.noul, 0.9);
 	assert.equal(costOf(result), 0.00042);
@@ -27,14 +27,17 @@ test('reports unknown cost, never zero, when the provider omits it', () => {
 
 test('sends a TypeSafe key straight to TypeSafe', async () => {
 	const urls: string[] = [];
+	const bodies: unknown[] = [];
 	const ask = jev('direct-key', async (url, init) => {
 		urls.push(`${url} ${new Headers(init?.headers).get('authorization')}`);
+		bodies.push(JSON.parse(String(init?.body)));
 
-		return Response.json({ model: 'jev-1.14', answers: { kept: { type: 'noul', noul: 0.1 } }, usage: { input_tokens: 1, output_tokens: 1 } });
+		return Response.json({ model: 'jev-1.14.0', answers: { kept: { type: 'noul', noul: 0.1 } }, usage: { input_tokens: 1, output_tokens: 1 } });
 	});
 
 	await ask({ source: 'x' }, { kept: noul('Is it kept?') });
 	assert.deepEqual(urls, ['https://api.typesafe.ai/v1/systemone Bearer direct-key']);
+	assert.deepEqual(bodies, [{ model: 'jev-1.14.0', state: { source: 'x' }, questions: { kept: { type: 'noul', instructions: 'Is it kept?' } } }]);
 });
 
 test('reads provider from key itself', () => {

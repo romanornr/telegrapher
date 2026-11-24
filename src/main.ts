@@ -7,7 +7,7 @@ import password from '@inquirer/password';
 import open from 'open';
 import { credentialsPath, findKey, saveKey, type KeySource } from './credentials.ts';
 import { keyLabel, loginWithOpenRouter, shouldOpenBrowser, type Ask as AskLine, type LoginMode } from './openrouter-login.ts';
-import { jev, model, providerOf, providers, type Ask, type Report } from './request.ts';
+import { jev, models, providerOf, providers, type Ask, type Report } from './request.ts';
 
 const usage = `Usage:
   telegrapher comment-style [--file <path>]... [--diff <from>..<to>] [--preview | --json]
@@ -79,7 +79,7 @@ async function prepare(): Promise<Prepared | undefined> {
 		const configuration = loadConfiguration({ config: values.config, noConfig: values['no-config'], profile: values.profile });
 		const request = readCommentStyle({ configuration, files: values.file, diff: values.diff, draft: values.stdin ? readFileSync(0, 'utf8') : undefined });
 
-		return { preview: { model, questions: commentQuestions, ...request }, run: ask => runCommentStyle(request, ask) };
+		return { preview: { models, questions: commentQuestions, ...request }, run: ask => runCommentStyle(request, ask) };
 	}
 
 	return undefined;
