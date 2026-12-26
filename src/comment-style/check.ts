@@ -1,6 +1,6 @@
 import { configuredIssues, loadConfiguration, type Configuration, type ConfiguredIssue } from './config.ts';
 import { parseDiff, parseFileHeader } from './diff.ts';
-import { findComments, extractComments, supported, type Exclusion, type ParseWarning } from './extract.ts';
+import { findComments, extractComments, supported, type Exclusion, type Extraction, type ParseWarning } from './extract.ts';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { NoulQuestion } from '@typesafe-ai/sdk';
@@ -116,6 +116,19 @@ function readBase(revision: string, path: string): string | undefined {
 	return git(['show', `${revision}:${path}`]);
 }
 
+const generatedMarker = /Code generated .*DO NOT EDIT|@generated/;
+
+// Raw strings and fenced examples may contain generated headers verbatim.
+function rustGeneratedHeader(header: string, { comments, exclusions }: Extraction): boolean {
+	for (const block of comments) {
+		if (block.startIndex >= header.length) break;
+		if (block.rustdoc ? block.prose.some(line => generatedMarker.test(line)) : generatedMarker.test(header.slice(block.startIndex, block.endIndex))) return true;
+	}
+	const lines = header.split('\n');
+	return exclusions.some(item => (item.reason === 'tool directive' || item.reason === 'licence notice')
+		&& lines.slice(item.line - 1, item.endLine).some(line => generatedMarker.test(line)));
+}
+
 // Whole files check every comment, and otherwise only comments touching changed lines, staged by default.
 // Draft is checked as if it sat inside code of named file, so agents can test rewrite before editing.
 export function readCommentStyle(options: { files: string[]; diff?: string; draft?: string; configuration?: Configuration }): CommentStyleRequest {
@@ -126,26 +139,32 @@ export function readCommentStyle(options: { files: string[]; diff?: string; draf
 
 	// Git revision the files are read from: undefined for the working tree, '' for the staged index.
 	let target: string | undefined;
-	// Changed files and their new content, where deleted comments are looked for.
-	const changed = new Map<string, string>();
 	// Old lines each changed file removes, since only removed comment may be deleted one.
 	let removed = new Map<string, Set<number>>();
-	// New content of every file checked, where text fallback looks for old code.
-	const sources = new Map<string, string>();
+	// Unchanged comments reserve their original matches during edits and deletions.
+	const sources = new Map<string, { content: string; comments: CommentBlock[] }>();
 	// Folder named on command line, as given relative or absolute, counts as named in link checks.
 	const inFolder = (block: CommentBlock): CommentBlock => ({ ...block, folder: basename(dirname(resolve(block.path))) });
 
 	const collect = (path: string, read: () => string, explicit: boolean, lines?: Set<number>) => {
 		if (!supported(path)) { coverage.push({ path, status: 'unsupported', reason: 'No grammar for this file type', explicit }); return; }
-		if (generated.test(path)) { coverage.push({ path, status: 'excluded', reason: 'generated output path' }); return; }
+		const exclude = (reason: string) => { coverage.push({ path, status: 'excluded', reason }); };
+		if (generated.test(path)) return exclude('generated output path');
 		try {
 			const content = read();
 			if (content.includes('\0')) throw new Error('Binary source file');
-			if (/Code generated .*DO NOT EDIT|@generated/.test(content.slice(0, 2048))) { coverage.push({ path, status: 'excluded', reason: 'generated file header' }); return; }
+			const header = content.slice(0, 2048);
+			const marked = generatedMarker.test(header);
+			if (marked && (!path.endsWith('.rs') || /^\s*\/\/[ \t]*@generated\b/.test(header))) return exclude('generated file header');
 			const extracted = extractComments(path, content);
-			sources.set(path, content);
-			const selected = extracted.comments.filter(block => lines === undefined || [...lines].some(line => line >= block.line && line <= block.endLine));
-			blocks.push(...selected.map(inFolder));
+			if (marked && rustGeneratedHeader(header, extracted)) return exclude('generated file header');
+			const comments = extracted.comments.map(inFolder);
+			sources.set(path, { content, comments });
+			const selected = lines === undefined ? comments : comments.filter(block => {
+				for (let line = block.line; line <= block.endLine; line++) if (lines.has(line)) return true;
+				return false;
+			});
+			blocks.push(...selected);
 			coverage.push(extracted.commentError ? { path, status: 'failed', reason: 'Source parser errors overlap comments; extraction may be incomplete' } : { path, status: 'checked', comments: selected.length, exclusions: extracted.exclusions, warnings: extracted.warnings });
 		} catch (error) {
 			coverage.push({ path, status: 'failed', reason: error instanceof Error ? error.message : String(error) });
@@ -178,8 +197,6 @@ export function readCommentStyle(options: { files: string[]; diff?: string; draf
 			if (file.status === 'D') { coverage.push({ path: file.path, status: 'excluded', reason: 'deleted file' }); continue; }
 			if (file.status === 'T') { coverage.push({ path: file.path, status: 'excluded', reason: 'file type changed' }); continue; }
 			collect(file.path, () => git(['show', `${target}:${file.path}`], root), false, touched.get(file.path) ?? new Set());
-			const source = sources.get(file.path);
-			if (source !== undefined && supported(file.path)) changed.set(file.path, source);
 		}
 	}
 
@@ -217,26 +234,47 @@ export function readCommentStyle(options: { files: string[]; diff?: string; draf
 	// Pairs comment with committed one above same code, nearest first, since rewrites leave code alone.
 	// Draft may carry fewer code lines than anchor, and its line numbers say nothing about place.
 	// Draft pairs only when one committed comment fits.
-	const candidatesOf = (block: CommentBlock, committed: Committed[]): Committed[] => committed.filter(old => (startsWith(flat(block.codeKey), old.anchor) || startsWith(old.anchor, flat(block.codeKey))));
+	const candidatesOf = (block: CommentBlock, committed: Committed[]): Committed[] => {
+		const key = flat(block.codeKey);
+		return committed.filter(old => startsWith(key, old.anchor) || startsWith(old.anchor, key));
+	};
 	const keysIn = new Map<string, string[]>();
-	const currentKeys = (path: string): string[] => keysIn.get(path) ?? keysIn.set(path, codeKeys(sources.get(path) ?? '').map(entry => entry.key)).get(path) ?? [];
+	const currentKeys = (path: string): string[] => keysIn.get(path) ?? keysIn.set(path, codeKeys(sources.get(path)?.content ?? '').map(entry => entry.key)).get(path) ?? [];
 
 	// Each committed comment pairs with one new comment at most: two rewrites never share one original.
-	const pairOf = (block: CommentBlock, committed: Committed[], used: Set<Committed>): Committed | undefined => {
+	const pairs = new Map<CommentBlock, Committed>();
+	const used = new Set<Committed>();
+	const matchComment = (block: CommentBlock, committed: Committed[]) => {
 		// Unchanged comment above changed code pairs by its text.
 		const byCode = candidatesOf(block, committed).filter(old => !used.has(old));
 		const gone = (old: Committed) => !currentKeys(block.path).some(key => startsWith(key, old.anchor));
 		// Text alone pairs only once old code is gone, never onto unrelated code elsewhere.
-		const candidates = byCode.length > 0 ? byCode : committed.filter(old => !used.has(old) && gone(old) && old.text.join('\n') === block.text.join('\n'));
-		if (options.draft !== undefined && candidates.length !== 1) return undefined;
+		const candidates = byCode.length > 0 ? byCode : committed.filter(old => !used.has(old) && old.text.join('\n') === block.text.join('\n') && gone(old));
+		if (options.draft !== undefined && candidates.length !== 1) return;
 		candidates.sort((a, b) => Math.abs(a.line - block.line) - Math.abs(b.line - block.line));
-		const pair = candidates[0];
-		if (pair !== undefined) used.add(pair);
-
-		return pair;
+		const old = candidates[0];
+		if (old !== undefined) {
+			used.add(old);
+			pairs.set(block, old);
+		}
 	};
-	const usedIn = new Map<string, Set<Committed>>();
-	const usedOf = (path: string): Set<Committed> => usedIn.get(path) ?? usedIn.set(path, new Set()).get(path) ?? new Set();
+	for (const [path, source] of sources) {
+		const committed = baseOf(path);
+		if (!committed) continue;
+		const current = options.draft === undefined ? source.comments : blocks;
+		// Rustdoc and ordinary notes often share one code anchor.
+		// Reserve unchanged comments, then match by kind before considering promotions.
+		if (options.draft === undefined && path.endsWith('.rs')) {
+			for (const key of ['raw', 'kind'] as const) {
+				const groups = Map.groupBy(committed, old => old[key]);
+				for (const block of current) {
+					const group = groups.get(block[key]);
+					if (group && !pairs.has(block)) matchComment(block, group);
+				}
+			}
+		}
+		for (const block of current) if (!pairs.has(block)) matchComment(block, committed);
+	}
 
 	// Links this change adds anywhere, including docs, where links dropped from comment may have moved.
 	let added = '';
@@ -258,7 +296,7 @@ export function readCommentStyle(options: { files: string[]; diff?: string; draf
 	const unpaired = new Map<CommentBlock, number>();
 	const comments: CheckedComment[] = blocks.map((block, index) => {
 		const committed = baseOf(block.path);
-		const pair = committed === undefined ? undefined : pairOf(block, committed, usedOf(block.path));
+		const pair = pairs.get(block);
 		if (pair === undefined) unpaired.set(block, index);
 		const previous = pair?.text;
 		if (options.draft !== undefined && committed !== undefined && previous === undefined) {
@@ -273,17 +311,15 @@ export function readCommentStyle(options: { files: string[]; diff?: string; draf
 	});
 
 	// Deleted comment whose code stays loses its reason, while comment deleted with its code goes with it.
-	for (const [path, content] of changed) {
+	if (diffMode) for (const [path, { content }] of sources) {
 		const committed = baseOf(path);
 		if (committed === undefined) continue;
-		const kept = new Set<Committed>();
-		for (const block of findComments(path, content)) pairOf(block, committed, kept);
 		const keys = codeKeys(content);
 
 		// Repeated code leaves no single place to compare, and deletion there stays unreported rather than guessed.
 		const cut = removed.get(path) ?? new Set();
 		for (const old of committed) {
-			if (kept.has(old) || !old.unique) continue;
+			if (used.has(old) || !old.unique) continue;
 			// Comment diff leaves in place was not deleted, whatever pairing guessed.
 			if (!Array.from({ length: old.endLine - old.line + 1 }, (_, offset) => old.line + offset).every(line => cut.has(line))) continue;
 			// Code found twice in new file names no single place either.

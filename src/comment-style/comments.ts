@@ -309,25 +309,39 @@ function preservedSource(link: string, previous: string[]): boolean {
 
 export function scopedRewriteIssues(block: CommentBlock, previous: CommentBlock, moved: ReadonlySet<string>): Issue[] {
 	let issues = rewriteIssues(block.text, previous.text, moved, { now: block.size, before: previous.size });
-	if (block.rustdoc || block.safety) issues = issues.filter(issue => issue.rule !== 'grew');
-	let offset = 0;
-	for (const protectedText of previous.protectedText) {
-		const at = block.text.join('\n').indexOf(protectedText, offset);
-		if (at < 0) { issues.push({ rule: 'protected_changed', detail: 'Rewrite changes protected documentation markup, code or link syntax. Preserve it.', severity: 'error' }); break; }
-		offset = at + protectedText.length;
+	if (block.rustdoc || block.safety || previous.rustdoc || previous.safety) issues = issues.filter(issue => issue.rule !== 'grew');
+	if (previous.rustdoc && previous.kind !== block.kind) {
+		issues.push({ rule: 'protected_changed', detail: 'Keep inner documentation on its parent and outer documentation on the item it describes.', severity: 'error' });
+	} else {
+		let offset = 0;
+		for (const protectedText of previous.protectedText) {
+			const at = block.protectedText.indexOf(protectedText, offset);
+			if (at < 0) {
+				issues.push({ rule: 'protected_changed', detail: 'Rewrite changes protected documentation markup, code or link syntax. Preserve it.', severity: 'error' });
+				break;
+			}
+			offset = at + 1;
+		}
 	}
-	const previousLabel = previous.safety ? safetyLabel(previous.text) : undefined;
-	const labelLine = previousLabel?.line ?? -1;
-	const label = previousLabel?.label;
-	if (label !== undefined && !block.text[labelLine]?.includes(label)) issues.push({ rule: 'protected_changed', detail: 'Preserve the SAFETY label and its position in the argument.', severity: 'error' });
-	if (previous.safety && (block.text.join('\n') !== previous.text.join('\n') || !block.safety)) issues.push({ rule: 'safety_rewrite', detail: 'Review this safety argument against every previous precondition and preserve its label and attachment.', severity: 'warning' });
+	if (previous.safety) {
+		const before = safetyLabel(previous.text, previous);
+		const after = safetyLabel(block.text, block);
+		if (!block.safety || before?.line !== after?.line || before?.label !== after?.label) issues.push({ rule: 'protected_changed', detail: 'Preserve the SAFETY label and its position in the argument.', severity: 'error' });
+		if (block.text.join('\n') !== previous.text.join('\n') || !block.safety) issues.push({ rule: 'safety_rewrite', detail: 'Review this safety argument against every previous precondition and preserve its label and attachment.', severity: 'warning' });
+	}
 	return issues;
 }
 
-export function safetyLabel(text: string[]): { line: number; label: string } | undefined {
+export function safetyLabel(text: string[], scope?: Pick<CommentBlock, 'rustdoc' | 'sourceMap' | 'proseRanges'>): { line: number; label: string } | undefined {
+	let offset = 0;
 	for (const [line, value] of text.entries()) {
 		const label = /^\s*(SAFETY:)/i.exec(value)?.[1];
-		if (label !== undefined) return { line, label };
+		if (label !== undefined) {
+			if (!scope?.rustdoc) return { line, label };
+			const start = scope.sourceMap[offset + value.indexOf(label)];
+			if (scope.proseRanges.some(range => start >= range.start && start < range.end)) return { line, label };
+		}
+		offset += value.length + 1;
 	}
 	return undefined;
 }

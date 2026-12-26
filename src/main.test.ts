@@ -48,6 +48,8 @@ test('CLI supports profiles, explicit config, JSON coverage, help and usage erro
 	assert.match(configured.stdout, /"rule": "not_telegraphic",[\s\S]*?"severity": "warning"/);
 	const help = run(['--help']);
 	assert.equal(help.status, 0);
+	assert.match(help.stdout, /Rust \(\.rs\)/);
+	assert.match(help.stdout, /--local-only --stdin --file sample\.rs/);
 	assert.match(help.stdout, /telegram \(default\) or general \(opt-out\)/);
 	assert.equal(run(['--unknown']).status, 2);
 	assert.equal(run(['comment-style', '--local-only', '--profile', 'unknown', '--stdin'], '// Explanation.').status, 2);

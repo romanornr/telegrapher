@@ -1,6 +1,7 @@
 # telegrapher
 
 Code comments a newcomer can read. Short, plain, clear.
+Check [Rust](#try-a-rust-draft), Go, TypeScript, TSX and JavaScript comments.
 The default `telegram` profile flags filler, articles and connectors. Opt out with `--profile general` to keep grammatical words and receive filler suggestions as warnings.
 
 telegrapher lists each problem comment by file and line, with broken rule and fix.
@@ -124,7 +125,25 @@ telegrapher comment-style --file internal/foo.go   # one whole file
 telegrapher comment-style --stdin --file internal/foo.go < draft.txt   # a draft comment, before editing the file
 ```
 
-`--diff` checks only comments you added or changed, so their existing code stays their business.
+`--diff` checks comments touched by the change, including deletions where the code remains.
+
+### Try a Rust draft
+
+The `.rs` extension selects Rust. With `--stdin`, the file need not exist and stays untouched. Omitting `--file` selects Go for drafts.
+
+```sh
+telegrapher comment-style --local-only --no-config --stdin --file sample.rs <<'RS'
+/// Advances the sequence number.
+fn next(n: u8) -> u8 {
+    // Counters wrap; peers expect zero after 255.
+    n.wrapping_add(1)
+}
+RS
+```
+
+This checks two comments locally. The ordinary comment at `sample.rs:3` triggers `semicolon [error]` and exit 1. Replace it with `// Peers expect zero after 255.` and the same check exits 0.
+
+For a whole file, run `telegrapher comment-style --local-only --file src/lib.rs`. For staged changes, run `telegrapher comment-style --local-only`. From a source checkout, run `npm run build` and use `node dist/main.js` in place of `telegrapher`.
 
 ### With a coding agent
 
@@ -292,11 +311,15 @@ Levels are `off`, `warning`, and `error`. Unknown settings, profiles, rules, or 
 
 Rust `///`, `//!`, `/**`, and `/*!` documentation stays separate from ordinary comments. Blank doc lines retain paragraph boundaries. Nested Rust blocks are parsed as one enclosing comment. `////`, `/***`, and `/**/` remain ordinary comments.
 
-Syntax errors outside comment ranges produce checked coverage with a parse warning, including incomplete declarations passed with stdin. Errors overlapping comments fail visibly.
+When several comments precede the same code, whole-file and Git checks match unchanged Rust comments first, then comments of the same kind. This keeps a new implementation note separate from existing API docs. Matching looks past outer attributes such as `#[inline]` on their own lines. It keeps `#[cfg(...)]` to distinguish otherwise identical items on different targets. Drafts still need an unambiguous code match.
 
-Rustdoc uses Markdown with GFM extensions. Only prose text ranges receive conservative semicolon and filler advice, at warning level by default. Headings, fenced and indented code, HTML, tables, definitions, footnotes, links, and doctest controls are protected. Documentation has no telegram article checks, geometry, doc-pointer ban, or growth cap. Rewrites preserve links and existing structured content, and still reject invented URLs. Rustdoc still owns link resolution and doctest validity.
+Syntax errors outside comment ranges produce checked coverage with a parse warning, including incomplete declarations passed with stdin. Errors overlapping comments, including unclosed block comments, fail visibly.
 
-Only a line-leading `SAFETY:` label in Rust selects safety scope. `Thread safety:` prose and labels in other languages keep ordinary checks.
+Rustdoc uses Markdown with GFM extensions. Only prose receives semicolon and filler advice, at warning level by default. Headings, fenced and indented code, HTML, tables, definitions, footnotes, links, and doctest controls are protected. Documentation has no telegram article checks, geometry, doc-pointer ban, or growth cap.
+
+Rewrites keep inner docs on their parent and outer docs on the item they describe. Changing `//!` to `///`, dropping documentation markers, or changing protected Markdown triggers `protected_changed`. This includes [intra-doc links](https://doc.rust-lang.org/rustdoc/write-documentation/linking-to-items-by-name.html) such as `[Vec]`, ``[`Self::send()`]`` and `[the sender][crate::Sender]` even without a reference definition. Rustdoc still owns link resolution and doctest validity.
+
+Only a line-leading `SAFETY:` label in Rust selects safety scope. Labels in rustdoc code examples do not change the surrounding prose checks. `Thread safety:` prose and labels in other languages keep ordinary checks.
 
 `SAFETY:` arguments receive advisory semicolon checks without word-deletion, length, or shape pressure. Safety prose stays advisory even when a rule is configured as error-level; preservation errors still fail. Rewrites retain the label and its position and warn that all previous preconditions need review. Keep the argument attached to the unsafe operation. telegrapher cannot prove that a rewritten safety argument is sound. Jev never suggests deleting rustdoc or safety arguments because they restate code.
 

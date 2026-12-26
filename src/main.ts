@@ -15,7 +15,10 @@ const usage = `Usage:
   telegrapher auth [--browser | --no-browser | --stdin]
 
 comment-style checks comments in whole files, a commit range, or by default the staged changes.
+It recognizes Rust (.rs), Go, TypeScript, TSX and JavaScript by file extension.
 --stdin checks a draft comment, optionally with the code line it documents, as if it sat in --file, which stays unchanged.
+For a Rust draft, run telegrapher comment-style --local-only --stdin --file sample.rs
+Without --file, drafts use Go.
 It prints findings and file coverage. --preview prints the request without sending it.
 --json prints every answer, including unflagged ones, for tuning. Keep that output out of committed files.
 auth saves a TypeSafe or OpenRouter key for every project, readable only by you.

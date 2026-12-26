@@ -158,6 +158,72 @@ function inRepo<T>(versions: Record<string, string>[], check: (repo: string) => 
 
 const ntpRS = 'https://github.com/pendulum-project/ntpd-rs/blob/46ec9bb4d5b6cb24f814f5543d85b9138afb4cba/ntp-proto/src/source.rs#L1339';
 
+test('Rust files, drafts, staged edits and commit ranges protect intra-doc links across attribute edits', async () => {
+	const before = { 'lib.rs': '/// Returns [Vec].\n#[inline]\npub fn values() -> Vec<u8> { Vec::new() }\n' };
+	const after = { 'lib.rs': before['lib.rs'].replace('[Vec]', '[String]').replace('#[inline]', '#[inline(always)]') };
+	const requests = inRepo([before], repo => {
+		writeFileSync(join(repo, 'lib.rs'), after['lib.rs']);
+		execFileSync('git', ['add', '--', 'lib.rs']);
+		return [
+			readCommentStyle({ files: ['lib.rs'] }),
+			readCommentStyle({ files: ['lib.rs'], draft: after['lib.rs'] }),
+			readCommentStyle({ files: [] }),
+		];
+	});
+	requests.push(inRepo([before, after], () => readCommentStyle({ files: [], diff: 'HEAD~1..HEAD' })));
+	for (const request of requests) {
+		assert.deepEqual(request.comments.map(comment => comment.previous), [['Returns [Vec].']]);
+		assert.deepEqual(request.comments[0].issues.map(issue => issue.rule), ['protected_changed']);
+		assert.equal((await runCommentStyle(request, undefined)).exitCode, 1);
+	}
+});
+
+test('Rust attributes can change while the documented item remains', () => {
+	const before = { 'lib.rs': '/// Returns [Vec].\n#[cfg_attr(\n    test, inline\n)]\nfn values() {}\n' };
+	const after = { 'lib.rs': '#[inline(always)]\nfn values() {}\n' };
+	const staged = inRepo([before], repo => {
+		writeFileSync(join(repo, 'lib.rs'), after['lib.rs']);
+		execFileSync('git', ['add', '--', 'lib.rs']);
+		return readCommentStyle({ files: [] });
+	});
+	const diff = inRepo([before, after], () => readCommentStyle({ files: [], diff: 'HEAD~1..HEAD' }));
+	for (const request of [staged, diff]) {
+		assert.deepEqual(request.comments.map(comment => [comment.line, comment.issues.map(issue => issue.rule)]), [[2, ['comment_deleted']]]);
+	}
+});
+
+test('Rust cfg gates distinguish otherwise identical items', () => {
+	const unix = '/// Uses [Fd].\n#[cfg(unix)]\nfn open() {}\n';
+	const windows = '/// Uses [Handle].\n#[cfg(windows)]\nfn open() {}\n';
+	const before = { 'lib.rs': unix + windows };
+	const after = { 'lib.rs': unix + windows.replace('/// Uses [Handle].\n', '') };
+	const diff = inRepo([before, after], () => readCommentStyle({ files: [], diff: 'HEAD~1..HEAD' }));
+	assert.deepEqual(diff.comments.map(comment => [comment.text[0], comment.deleted]), [['Uses [Handle].', true]]);
+	const draft = inRepo([before], () => readCommentStyle({ files: ['lib.rs'], draft: windows.replace('[Handle]', '[Socket]') }));
+	assert.deepEqual(draft.comments[0].previous, ['Uses [Handle].']);
+});
+
+test('adding a Rust note beside unchanged docs does not turn it into a documentation rewrite', () => {
+	const before = { 'x.rs': '/// Reads [Buffer].\nfn read() {}\n' };
+	const after = { 'x.rs': '/// Reads [Buffer].\n// Flush before retry.\nfn read() {}\n' };
+	const request = inRepo([before, after], () => readCommentStyle({ files: [], diff: 'HEAD~1..HEAD' }));
+	assert.deepEqual(request.comments.map(comment => [comment.text[0], comment.previous, comment.issues]), [['Flush before retry.', null, []]]);
+});
+
+test('Rust rewrites pair by documentation kind when a new note shifts them down', () => {
+	const before = { 'x.rs': '/// Reads [Buffer].\nfn read() {}\n' };
+	const after = { 'x.rs': '// Flush before retry.\n/// Reads [Buffer] in order.\nfn read() {}\n' };
+	const request = inRepo([before, after], () => readCommentStyle({ files: [], diff: 'HEAD~1..HEAD' }));
+	assert.deepEqual(request.comments.map(comment => [comment.previous, comment.issues]), [[null, []], [['Reads [Buffer].'], []]]);
+});
+
+test('removing crate docs beside other Rust comments reports the right deletion', () => {
+	const kept = '/// Reads [Buffer].\n// Flush before retry.\nfn read() {}\n';
+	const request = inRepo([{ 'x.rs': '//! Crate overview.\n' + kept }, { 'x.rs': kept }], () => readCommentStyle({ files: [], diff: 'HEAD~1..HEAD' }));
+	const findings = request.comments.filter(comment => comment.issues.length);
+	assert.deepEqual(findings.map(comment => [comment.text[0], comment.issues.map(issue => issue.rule)]), [['Crate overview.', ['comment_deleted']]]);
+});
+
 test('pairs a draft given by absolute path, and says when no single committed comment fits', () => {
 	const source = 'package x\n\n// Data type descriptors.\nconst (\n\ta = 1\n)\n\n// Job status descriptors.\nconst (\n\tb = 2\n)\n\n// waits on socket: https://go.dev/x\nfunc b() {}\n';
 	inRepo([{ 'x.go': source }], repo => {

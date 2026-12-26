@@ -16,6 +16,8 @@ The shipped set is Rust 0.24.0, Go 0.25.0, TypeScript and TSX 0.23.2, and JavaSc
 
 The current release tarballs and copied WASM digests were verified during the Rust support build. The Node 24 smoke tests cover compatibility with `web-tree-sitter` 0.27.1, including the older TypeScript grammar ABI. No persistent parser cache is used.
 
+When updating Rust, check the [block comment scanner](https://github.com/tree-sitter/tree-sitter-rust/blob/18b0515fca567f5a10aee9978c6d2640e878671a/src/scanner.c#L201-L332) against the Unicode and adjacent-slash fixtures in `src/comment-style/extract.test.ts`. Version 0.24.0 can mistake a Unicode character for a delimiter or miss a nested opener after a slash. `rustInput` and `nestedBlockInput` adjust only parser input, preserving UTF-16 offsets into the original source. Retest without each workaround when the scanner changes.
+
 The shared runtime initializes asynchronously when the extraction module is imported. Each grammar is then read, compiled and linked synchronously on its first extraction through the public `Language.loadSync` API. Successful grammars and loading errors are cached by language until process exit. Missing or invalid required WASM produces failed coverage and exit 2; unused grammar assets are never opened. Parsers and syntax trees are created and deleted per extraction.
 
 SHA-256 checks run in the repository tests rather than at runtime. npm package integrity protects a distributed archive; in a source checkout, the reviewed files and checksum tests provide the integrity check. Runtime loading detects missing or invalid WASM but does not verify valid substituted bytes against the manifest.
